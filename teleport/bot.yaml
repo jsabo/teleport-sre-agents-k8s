@@ -1,0 +1,34 @@
+# The agent's Teleport identity: bot sre-agent-k8s, and the join token its
+# tbot sidecar uses. Apply with the cluster's signing keys filled in:
+#
+#   sed "s|CLUSTER_JWKS|$(kubectl get --raw /openid/v1/jwks)|" teleport/bot.yaml | tctl create -f
+#
+# The bot holds the role sre-agent directly (direct_unscoped_role_assignment),
+# so it may request sre-agent-write like a user, under the limits in that
+# role's request block.
+kind: bot
+version: v1
+metadata:
+  name: sre-agent-k8s
+spec:
+  roles: [sre-agent]
+  direct_unscoped_role_assignment: true
+---
+# Only the ServiceAccount sre-agent in namespace sre-agent can join, and only
+# with a ServiceAccount token signed by this cluster. CLUSTER_JWKS is the
+# cluster's public signing keys; nothing secret is stored in Teleport or
+# handed to the pod.
+kind: token
+version: v2
+metadata:
+  name: sre-agent-k8s
+spec:
+  roles: [Bot]
+  bot_name: sre-agent-k8s
+  join_method: kubernetes
+  kubernetes:
+    type: static_jwks
+    static_jwks:
+      jwks: 'CLUSTER_JWKS'
+    allow:
+      - service_account: "sre-agent:sre-agent"

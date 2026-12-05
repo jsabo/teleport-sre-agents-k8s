@@ -1,0 +1,25 @@
+# A short name for this cluster, for example its name in `tsh kube ls`.
+# Required. The Teleport app is sre-mcp-<cluster>, and the name is part of
+# the app's URI, which is also the token audience, so a token minted for one
+# cluster is refused by every other.
+cluster: ""
+
+# Your Teleport proxy, the issuer of the tokens. Required.
+teleportProxy: ""   # e.g. teleport.example.com
+
+# Namespaces the agent may change once a human approves a request. Create
+# them first: the install fails if one does not exist.
+remediateNamespaces: []
+
+# The Kubernetes groups your API server maps the Teleport roles to. They
+# depend on the prefix you configured (see docs/kubernetes-trust.md):
+# self-managed and EKS "teleport-oidc:<role>", AKS "aks:jwt:<role>".
+#
+# readGroup (role sre-agent) is bound to the built-in view ClusterRole, which
+# cannot read Secrets. writeGroup (role sre-agent-write) is bound to
+# sre-mcp-remediate, in remediateNamespaces only.
+readGroup: "teleport-oidc:sre-agent"
+writeGroup: "teleport-oidc:sre-agent-write"
+
+# Pinned by digest, so a moved tag cannot change what runs.
+image: ghcr.io/containers/kubernetes-mcp-server:v0.1.3@sha256:6347155616c49c78512114500688b50d275ddde7597b6a38cefe6f40a8c42c16

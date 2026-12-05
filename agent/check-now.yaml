@@ -1,0 +1,17 @@
+# One run now, outside the schedule, with the same query as agent/check.yaml:
+#
+#   kubectl create -f agent/check-now.yaml
+#
+# Each `kubectl create` makes a new HealthCheck, which runs at once.
+apiVersion: holmesgpt.dev/v1alpha1
+kind: HealthCheck
+metadata:
+  generateName: sre-agent-now-
+  namespace: sre-agent
+spec:
+  model: sonnet
+  query: >-
+    Load the skill teleport-autonomous-fix, then follow its steps in order,
+    starting with step 1, for every namespace whose name starts with demo- on
+    Kubernetes cluster demo. The check passes only if every workload in those
+    namespaces is healthy at the end of the run.

@@ -1,0 +1,532 @@
+# An AI agent that watches Kubernetes and fixes it, with a person approving every change in Teleport
+
+[HolmesGPT](https://github.com/HolmesGPT/holmesgpt), an open source SRE
+agent, runs in your Kubernetes cluster and checks your workloads every five
+minutes. When something is broken it works out the root cause and files a
+Teleport Access Request that names the exact change. A person approves it in
+Teleport, and the agent makes that one change. Nobody runs the agent; the only
+human step is the approval.
+
+The agent has its own Teleport identity, a Machine ID bot. Teleport decides
+which tools it may call, records every call with its arguments, and the calls
+reach Kubernetes as the bot, not a shared service account. Until a request is
+approved it can read, and nothing else.
+
+Everything is standard parts: Teleport roles, Access Requests, Machine ID and
+MCP access, the upstream
+[kubernetes-mcp-server](https://github.com/containers/kubernetes-mcp-server),
+Kubernetes RBAC, and the HolmesGPT Helm chart. There is no custom code. The
+one image this repository builds is HolmesGPT's own, with Teleport's `tsh`
+added.
+
+To hand an agent one incident at a time instead, in a short-lived sandbox,
+see [teleport-sre-agents-beams](https://github.com/jsabo/teleport-sre-agents-beams).
+
+## What you'll see
+
+1. You break workloads with `kubectl apply`, through Teleport: a container
+   killed for using too much memory, a volume that fills up, a typo in a
+   ConfigMap name.
+2. Within five minutes the agent's next scheduled run reads the cluster
+   through Teleport, works out each root cause, and files one Access Request
+   per broken workload. Each request names the field, the old value and the
+   new value.
+3. You approve the requests in the Teleport Web UI.
+4. Within the next two runs the agent makes exactly those changes, and the
+   workloads are healthy again. It is read-only again after each change.
+5. The audit log shows every tool call with its arguments, every request, and
+   who approved it.
+
+```mermaid
+flowchart LR
+  you([You]) -- approve --> tp
+  subgraph agentns [Kubernetes: namespace sre-agent]
+    op[HolmesGPT operator<br/>every 5 minutes] --> holmes[HolmesGPT]
+    tbot[tbot sidecar<br/>bot sre-agent-k8s] -. identity .-> holmes
+  end
+  holmes -- tsh mcp connect --> tp[Teleport<br/>allowed tools, requests, audit]
+  holmes -- model API --> tp
+  tp -- tunnel opened from the cluster --> app
+  subgraph k8s [Kubernetes cluster]
+    app[Teleport Application Service] --> mcp[kubernetes-mcp-server]
+    mcp -- the caller's Teleport token --> api[Kubernetes API and RBAC]
+  end
+```
+
+## Quickstart: a demo cluster on your machine
+
+The quickstart creates a local Kubernetes cluster named `demo` with
+[kind](https://kind.sigs.k8s.io/), connects it to Teleport, and runs the agent
+in it. Every connection starts from the cluster and goes out to Teleport over
+HTTPS, so it works from a laptop behind NAT. To use a cluster you already
+have, see [Use your own cluster](#use-your-own-cluster).
+
+You need:
+
+- A Teleport 19 cluster, for example a [Beams](https://www.beams.run/) tenant.
+  `tsh` and `tctl` 19.0.0 or later, signed in
+  (`tsh login --proxy=<your proxy>`) as a user who can create roles, apps,
+  bots and join tokens.
+- An LLM proxy app named `anthropic`: a Teleport app that forwards the
+  Anthropic Messages API to a model provider. Beams tenants have one. On
+  another cluster, create it with
+  [Bring Your Own Inference](https://www.beams.run/docs/llm/byoi/) (Amazon
+  Bedrock), and allow the model `anthropic.claude-sonnet-5`.
+- Docker, [kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation),
+  `kubectl`, Helm and `jq`.
+
+### 1. Get the repository and set three variables
+
+```bash
+git clone https://github.com/jsabo/teleport-sre-agents-k8s.git
+cd teleport-sre-agents-k8s
+PROXY=<your proxy>       # for example example.teleport.sh, without :443
+CLUSTER=demo
+TELEPORT_CLUSTER_NAME=$(tsh status --format=json | jq -r .active.cluster)
+```
+
+Run every command below from this directory, in this shell.
+
+### 2. Create the roles
+
+```bash
+tctl create -f teleport/roles.yaml
+tctl create -f demo/roles.yaml
+```
+
+| Role | Give it to |
+|---|---|
+| `sre-agent` | the agent's bot (step 5 does this) |
+| `sre-agent-approver` | the people who approve changes |
+| `sre-agent-write` | nobody: only an approved request grants it |
+| `sre-demo-operator` | the people who run the demo: break and watch the demo workloads through Teleport |
+
+Add `sre-agent-approver` and `sre-demo-operator` to yourself. For a local
+user (password or passkey), this keeps your other roles:
+
+```bash
+me=$(tsh status --format=json | jq -r .active.username)
+roles=$(tctl get "users/$me" --format=json | jq -r '.[0].spec.roles | join(",")')
+tctl users update "$me" --set-roles="$roles,sre-agent-approver,sre-demo-operator"
+```
+
+With SSO, map the roles in your identity provider instead. Then sign out and
+in again, so your certificate carries the new roles:
+
+```bash
+tsh logout --proxy=$PROXY && tsh login --proxy=$PROXY
+```
+
+### 3. Create the demo cluster
+
+```bash
+sed "s/TELEPORT_PROXY/$PROXY/" demo/kind.yaml | kind create cluster --config=-
+```
+
+Its API server already trusts Teleport's tokens for the app `sre-mcp-demo`.
+The install steps use kind's admin context, `kind-demo`; you run the demo
+itself through Teleport.
+
+### 4. Connect the cluster to Teleport
+
+Create the namespaces the agent may fix and install the MCP server:
+
+```bash
+kubectl --context kind-demo apply -f demo/namespaces.yaml
+helm upgrade --install sre-mcp cluster/sre-mcp --kube-context kind-demo \
+  --namespace sre-mcp --create-namespace \
+  --set cluster=$CLUSTER --set teleportProxy=$PROXY \
+  -f demo/values.yaml
+```
+
+Run a Teleport agent in the cluster. Its Application Service serves the
+agent's MCP app; its Kubernetes Service lets people reach the cluster through
+Teleport. It joins with a token that expires after 15 minutes and opens a
+tunnel out to Teleport:
+
+```bash
+helm repo add teleport https://charts.releases.teleport.dev && helm repo update
+token=$(tctl tokens add --type=kube,app --ttl=15m --format=text)
+helm install teleport-sre-agent teleport/teleport-kube-agent --version 19.0.1 \
+  --kube-context kind-demo --namespace teleport-sre-agent --create-namespace \
+  --set 'roles=kube\,app' --set proxyAddr=$PROXY:443 --set authToken="$token" \
+  --set kubeClusterName=$CLUSTER --set labels.sre-demo=enabled \
+  --set "appResources[0].labels.mcp-cluster=$CLUSTER"
+```
+
+Register the app and check both:
+
+```bash
+sed "s/KUBE_CLUSTER/$CLUSTER/g" cluster/mcp-app.yaml | tctl create
+tsh mcp ls
+tsh kube ls
+```
+
+`sre-mcp-demo` is listed as an MCP server; its Allowed Tools column shows your
+own roles' tools, not the agent's. `demo` is listed as a Kubernetes cluster.
+
+### 5. Create the agent's bot
+
+The bot `sre-agent-k8s` holds the role `sre-agent`. Its join token lets only
+the ServiceAccount `sre-agent/sre-agent` of this cluster join, proven by a
+token the cluster signs; the command pins the cluster's public signing keys
+in it:
+
+```bash
+sed "s|CLUSTER_JWKS|$(kubectl --context kind-demo get --raw /openid/v1/jwks)|" teleport/bot.yaml | tctl create -f
+```
+
+### 6. Install the agent
+
+Create its namespace, ServiceAccount and tbot configuration, then install
+HolmesGPT with its operator:
+
+```bash
+sed "s/PROXY_HOST/$PROXY/" agent/tbot.yaml | kubectl --context kind-demo apply -f -
+helm repo add robusta https://robusta-charts.storage.googleapis.com && helm repo update
+sed -e "s/PROXY_HOST/$PROXY/g" -e "s/TELEPORT_CLUSTER_NAME/$TELEPORT_CLUSTER_NAME/" agent/values.yaml |
+  helm install sre-agent robusta/holmes --version 0.49.0 \
+    --kube-context kind-demo --namespace sre-agent -f - \
+    --set-file customSkills.teleport-autonomous-fix.content=agent/skills/teleport-autonomous-fix/SKILL.md \
+    --wait
+```
+
+Check that the pod is `2/2 Running` and that HolmesGPT reached the cluster's
+MCP server:
+
+```bash
+kubectl --context kind-demo -n sre-agent get pods
+kubectl --context kind-demo -n sre-agent logs deploy/sre-agent-holmes -c holmes | grep 'Toolset demo'
+```
+
+The log shows `✅ Toolset demo` about 30 seconds after the pod starts.
+
+### 7. Start the schedule
+
+```bash
+kubectl --context kind-demo apply -f agent/check.yaml
+```
+
+The agent now runs every five minutes, on the minute. With nothing broken,
+each run passes in about RUN_HEALTHY seconds.
+
+## Demo scenarios
+
+Each demo namespace holds one common failure:
+
+| Namespace | What you see | Root cause | The fix the agent requests |
+|---|---|---|---|
+| `demo-oomkill` | CrashLoopBackOff, OOMKilled | the container needs 200 MiB, its limit is 128Mi | raise the memory limit |
+| `demo-image-pull` | ImagePullBackOff | the image tag does not exist | set a valid tag |
+| `demo-disk-full` | CrashLoopBackOff, "No space left on device" in the log | writes a 64 MiB index to a cache volume capped at 16Mi | raise the volume's `sizeLimit` |
+| `demo-bad-config` | CreateContainerConfigError | refers to ConfigMap `app-confg`; the real one is `app-config` | correct the reference |
+| `demo-readiness` | Running but 0/1 Ready; the Service has no endpoints | the readiness probe checks port 8080, nginx listens on 80 | point the probe at port 80 |
+| `demo-pending` | Pending, FailedScheduling: Insufficient cpu | requests 64 CPUs | lower the CPU request |
+
+RESULTS
+
+## Run the demo
+
+Keep three windows open:
+
+| Window | What it shows |
+|---|---|
+| A terminal watching the workloads | the broken pods, then the fix landing |
+| A terminal watching the agent | each run's result |
+| The Teleport Web UI | the requests to approve, then the Audit Log |
+
+1. **Break the workloads.** Sign in to the demo cluster through Teleport,
+   break all six, and watch one. Your `kubectl` commands go through Teleport
+   as you, and each one is in the audit log:
+
+   ```bash
+   tsh kube login demo
+   kubectl apply -f demo/scenarios/
+   kubectl -n demo-disk-full get pods -w
+   ```
+
+   Watch one namespace at a time: `sre-demo-operator` reaches only the
+   `demo-*` namespaces, so `kubectl get pods -A` is refused.
+
+2. **Watch the agent.** In a second terminal. Each run is a HealthCheck; its
+   result is `fail` while anything is broken, and its message lists each
+   broken workload and what happens next:
+
+   ```bash
+   kubectl --context kind-demo -n sre-agent get healthchecks -w
+   ```
+
+   To see the latest run's message:
+
+   ```bash
+   kubectl --context kind-demo -n sre-agent get healthchecks \
+     --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1].status.message}'
+   ```
+
+   To start a run now instead of waiting for the next one:
+
+   ```bash
+   kubectl --context kind-demo create -f agent/check-now.yaml
+   ```
+
+3. **Approve.** Within five minutes the agent files one request per broken
+   workload. In the Web UI, open Access Requests, read each reason, and
+   approve it. Or from a terminal:
+
+   ```bash
+   tsh request ls
+   tsh request review --approve --reason="<why>" <request ID>
+   ```
+
+   A request expires 30 minutes after the agent filed it, approved or not. If
+   one expires before it is approved, the next run files a new one.
+
+4. **Watch the fix land.** The next run switches to an approved request; the
+   run after that makes the changes, checks the workloads, and returns to
+   read-only. Your first terminal shows the new pods start and turn Ready.
+
+**Reset for the next demo.** Apply the scenarios again, all of them or one
+file, as often as you like. Because the Deployments use the `Recreate`
+strategy, the fixed pod is replaced rather than kept running beside the
+broken one:
+
+```bash
+kubectl apply -f demo/scenarios/
+```
+
+## Where to see what the agent did
+
+| What | Where |
+|---|---|
+| Each run's result and summary | `kubectl -n sre-agent get healthchecks`, and the `message` of each |
+| Every tool call, its arguments, and whether it was allowed | Web UI: Audit Log, MCP events, user `bot-sre-agent-k8s` |
+| Each request, its reason, and who reviewed it | Web UI: Access Requests, and the Audit Log |
+| Your own `kubectl` commands, such as breaking a workload | Web UI: Audit Log, Kubernetes request events |
+| Each Kubernetes API call the agent makes | the cluster's API audit log, if enabled, as `teleport-oidc:bot-sre-agent-k8s` |
+
+## Use your own cluster
+
+The agent can run in any cluster and reach many: it needs only outbound HTTPS
+to Teleport. The clusters it checks are those connected to Teleport as in
+quickstart steps 3 and 4.
+
+**Connect each cluster to check.** The steps are quickstart steps 3 and 4,
+with four differences. You need admin `kubectl` access and the ability to
+configure the cluster's API server.
+
+1. **Name it.** Set `CLUSTER=<name>`, for example its name in `tsh kube ls`,
+   and point `kubectl` at it.
+2. **Make its API server trust Teleport** instead of quickstart step 3.
+   Follow [docs/kubernetes-trust.md](docs/kubernetes-trust.md) for
+   self-managed clusters, EKS, AKS or GKE. You need your proxy address and
+   the app URI,
+   `mcp+http://sre-mcp-<name>.sre-mcp.svc.cluster.local:8080/mcp`. This is a
+   one-time setting.
+3. **Choose the namespaces the agent may fix.** In quickstart step 4, create
+   your namespaces and replace `-f demo/values.yaml` with
+   `--set 'remediateNamespaces={payments,checkout}'`. The install fails if a
+   listed namespace does not exist. Skip `demo/namespaces.yaml` unless you
+   want the scenarios there too.
+4. **Serve only the app.** In quickstart step 4, use your cluster's context
+   instead of `kind-demo`, create the token with `--type=app`, and install
+   the agent with `--set roles=app`, without `kubeClusterName` and `labels`.
+   Your cluster is usually already in Teleport Kubernetes Access, and a
+   second Kubernetes Service under the same name would conflict with it.
+
+**Tell the agent about it.**
+
+1. In `agent/values.yaml`, copy the `demo` entry under `mcp_servers` and put
+   the cluster's name in all three places.
+2. In `agent/check.yaml` and `agent/check-now.yaml`, name the cluster and the
+   namespaces to check in the query.
+3. Re-run the `helm install` from quickstart step 6 as `helm upgrade`, and
+   `kubectl apply -f agent/check.yaml`.
+
+**Run the agent in another cluster** by using that cluster's context in
+quickstart steps 5 and 6: the join token pins the signing keys of the
+cluster the agent runs in.
+
+## Make it real
+
+- **Approve from Slack or Teams:** Teleport shows pending requests in the Web
+  UI; for Slack, Microsoft Teams, PagerDuty and others, add an
+  [access request plugin](https://goteleport.com/docs/identity-governance/access-request-plugins/).
+- **Change how often it runs:** edit `schedule` in `agent/check.yaml`, a cron
+  expression, and apply it again. Each run that finds nothing new is short,
+  but it is still a model call.
+- **Pause it:** set `enabled: false` in the `spec` of `agent/check.yaml` and
+  apply it, or `kubectl -n sre-agent delete scheduledhealthcheck sre-agent`.
+- **Stop the agent now:** `tctl lock --user=bot-sre-agent-k8s` blocks the
+  bot everywhere, mid-run. `tctl rm lock/<lock name>` lifts it.
+- **Change the model:** `modelList` in `agent/values.yaml`. The tunnel in
+  `agent/tbot.yaml` names the LLM proxy app.
+- **Upgrade:** the versions are pinned in `image/Dockerfile` (HolmesGPT and
+  `tsh`), `agent/values.yaml` (the image, the operator and tbot), the
+  HolmesGPT chart version in quickstart step 6,
+  `cluster/sre-mcp/values.yaml` (kubernetes-mcp-server) and the Application
+  Service chart in quickstart step 4. To build the image yourself, fork this
+  repository: `.github/workflows/image.yaml` pushes it to your GitHub
+  Container Registry.
+
+## How it works
+
+1. **The schedule.** The HolmesGPT operator turns the ScheduledHealthCheck in
+   `agent/check.yaml` into a HealthCheck every five minutes and sends it to
+   the HolmesGPT server in the same namespace. The server runs the check: the
+   model reads the question, loads the skill
+   `agent/skills/teleport-autonomous-fix/SKILL.md`, and calls tools.
+2. **The identity.** tbot, Teleport's Machine ID agent, runs as a sidecar. It
+   joins as the bot `sre-agent-k8s` with the pod's own ServiceAccount token
+   (the `kubernetes` join method), so there is no secret to store or rotate.
+   It runs two services: a sign-in socket that lets `tsh` in the HolmesGPT
+   container sign in as the bot, and a local tunnel to the LLM proxy app for
+   the model API.
+3. **One path to each cluster.** The Helm chart `cluster/sre-mcp` runs
+   kubernetes-mcp-server in the cluster, and Teleport serves it as the MCP
+   app `sre-mcp-<cluster>`. (MCP, the Model Context Protocol, is how agents
+   call tools.) HolmesGPT's own Kubernetes tools are off and its
+   ServiceAccount has no permissions; its only route to a cluster is
+   `tsh mcp connect sre-mcp-<cluster>`.
+4. **Reads are standing.** The role `sre-agent` allows ten read tools: pods,
+   events, logs and resources. Teleport hides every other tool.
+5. **Writes need an approved request.** The bot holds `sre-agent` directly
+   (`direct_unscoped_role_assignment` in `teleport/bot.yaml`), so it can file
+   Access Requests like a user. It requests the role `sre-agent-write` on one
+   cluster's app, with every change in the reason. A person approves or
+   denies it. An approval lasts at most 30 minutes.
+6. **Two runs per fix.** HolmesGPT fixes each run's tool list when the run
+   starts, and re-lists each MCP server's tools every 30 seconds. So the run
+   that finds an approved request switches to it with
+   `tsh login --request-id` and ends; Teleport then shows the write tools, and
+   the next run makes the change and signs in again as plain `sre-agent`.
+   Every run starts with `tsh logout` and `tsh login`, so each starts
+   read-only with a fresh certificate.
+7. **Every call runs as the caller.** Teleport adds a token for the caller to
+   each request (`Authorization: Bearer {{internal.id_token}}`, valid for at
+   most 10 minutes). kubernetes-mcp-server passes it on to the Kubernetes
+   API, which trusts Teleport as an OIDC issuer and sees the user
+   `teleport-oidc:bot-sre-agent-k8s` in the groups `teleport-oidc:<role>`.
+8. **Kubernetes enforces the same limits.** The group
+   `teleport-oidc:sre-agent` is bound to the built-in `view` ClusterRole,
+   which cannot read Secrets. The group `teleport-oidc:sre-agent-write` may
+   update and scale workloads and delete pods, only in the namespaces you
+   list, and the token carries it only while a request is approved. The MCP
+   server's own ServiceAccount has no permissions, and a call without a token
+   gets 401.
+
+| Who | Can read | Can change |
+|---|---|---|
+| The bot holding `sre-agent` | workloads, events and logs in every connected cluster, not Secrets | nothing |
+| The bot with an approved `sre-agent-write` | the same | workloads in the listed namespaces of one cluster, for up to 30 minutes |
+| Anything that reaches the MCP server without Teleport | nothing | nothing |
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `unknown field "direct_unscoped_role_assignment"` from `tctl create` | `tctl` is older than 19.0.0. Some tenants' client tools lag the cluster: install `tctl` 19 and run it with `TELEPORT_TOOLS_VERSION=off`. |
+| The tbot container restarts; its log shows a join error | the join token's signing keys do not match the cluster the pod runs in, or the audience is not the Teleport cluster name. Re-run quickstart step 5 with the right context, and check `TELEPORT_CLUSTER_NAME`. |
+| `❌ Toolset demo` in the HolmesGPT log | `tsh` could not reach `sre-mcp-demo`: check `tsh mcp ls` as yourself, and the `tsh-login` init container's log. |
+| A run's message says it could not call the model, or `output_format` | the LLM proxy app is missing, has another name than in `agent/tbot.yaml`, or does not allow the model `anthropic.claude-sonnet-5`. |
+| A run's message says the change will be applied in the next run, again and again | the run started less than 30 seconds after the switch; the next one applies it. If it repeats, check that `TOOLSET_STATUS_REFRESH_INTERVAL_SECONDS` is set. |
+| A tool call fails with 401 | the API server does not accept the token: check the API server trust, and that the Application Service is v19. |
+| A tool call fails with 403 naming `teleport-oidc:bot-sre-agent-k8s` | Kubernetes RBAC refused it: a namespace not in `remediateNamespaces`, or a Secret. |
+| `sre-mcp-<cluster>` missing from `tsh mcp ls`, or `demo` missing from `tsh kube ls` | no Teleport agent serves it: check the `teleport-sre-agent` pod and its `mcp-cluster` label. With kind, the machine running it must be awake. |
+| Your own `kubectl` returns Forbidden | `sre-demo-operator` reaches only the `demo-*` namespaces, one at a time. For admin work on the quickstart cluster, add `--context kind-demo`. |
+
+## Uninstall
+
+1. Stop and remove the agent, then its bot. The HolmesGPT chart leaves its
+   CustomResourceDefinitions behind; delete them too:
+
+   ```bash
+   kubectl --context kind-demo delete -f agent/check.yaml
+   helm uninstall sre-agent -n sre-agent --kube-context kind-demo --wait
+   kubectl --context kind-demo delete -f agent/tbot.yaml
+   kubectl --context kind-demo delete crd healthchecks.holmesgpt.dev \
+     scheduledhealthchecks.holmesgpt.dev triggeredhealthchecks.holmesgpt.dev
+   tctl bots rm sre-agent-k8s
+   tctl tokens rm sre-agent-k8s
+   ```
+
+2. Remove each cluster's app and what you installed in the cluster.
+   For the quickstart cluster, stop the Application Service first so it
+   leaves Teleport at once; deleting the cluster removes everything else
+   (and makes the commands in step 1 unnecessary):
+
+   ```bash
+   helm uninstall teleport-sre-agent -n teleport-sre-agent --kube-context kind-demo
+   tctl rm app/sre-mcp-demo
+   kind delete cluster --name demo
+   ```
+
+   For your own cluster:
+
+   ```bash
+   tctl rm app/sre-mcp-<cluster>
+   helm uninstall teleport-sre-agent -n teleport-sre-agent
+   helm uninstall sre-mcp -n sre-mcp
+   kubectl delete namespace sre-mcp teleport-sre-agent
+   kubectl delete -f demo/scenarios/ -f demo/namespaces.yaml   # if you installed the scenarios
+   ```
+
+   Then undo the API server setting from
+   [docs/kubernetes-trust.md](docs/kubernetes-trust.md).
+
+3. Take the roles off every user that holds them, sign out and in again,
+   then delete the roles. A role that is still on your own certificate
+   cannot be deleted cleanly.
+
+   ```bash
+   tctl rm role/sre-agent-write
+   tctl rm role/sre-agent-approver
+   tctl rm role/sre-agent
+   tctl rm role/sre-demo-operator
+   ```
+
+## Limits
+
+- An approval grants the three write tools on one cluster's app for up to
+  30 minutes, not one specific call, and approved requests for the same
+  cluster share one switch. The skill tells HolmesGPT to make only the calls
+  in approved reasons, and the audit log shows exactly which calls it made.
+- A fix takes two runs after approval: up to ten minutes on the default
+  schedule. `agent/check-now.yaml` starts a run at once.
+- Runs must not overlap: they share one `tsh` profile. A run takes LIMIT_RUN;
+  the operator starts a timed-out run again (`holmesApiTimeout` in
+  `agent/values.yaml`, set to 600 seconds), so keep it above the slowest run
+  and the schedule longer than that.
+- The write group may update and scale Deployments, StatefulSets and
+  DaemonSets and delete Pods. It cannot read Secrets, change ConfigMaps or
+  RBAC, or create anything. Edit `cluster/sre-mcp/templates/rbac.yaml` to
+  allow more.
+- HolmesGPT's shell can run only the `tsh` commands listed in
+  `agent/values.yaml`. What it can request is limited by Teleport, not by the
+  shell: `sre-agent` can request only `sre-agent-write`.
+
+## Tested with
+
+TESTED
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `teleport/roles.yaml` | Roles `sre-agent`, `sre-agent-write`, `sre-agent-approver` |
+| `teleport/bot.yaml` | The bot `sre-agent-k8s` and its `kubernetes` join token |
+| `agent/tbot.yaml` | The namespace, the ServiceAccount, and the tbot configuration |
+| `agent/values.yaml` | HolmesGPT chart values: the image, the operator, the tbot sidecar, the clusters, the model, the shell allow-list, toolsets off |
+| `agent/skills/teleport-autonomous-fix/SKILL.md` | What each run does: check, file requests, apply approved ones |
+| `agent/check.yaml` | The schedule and the question |
+| `agent/check-now.yaml` | The same question, for one run now |
+| `image/Dockerfile` | HolmesGPT with `tsh` added |
+| `.github/workflows/image.yaml` | Builds the image for amd64 and arm64 |
+| `cluster/sre-mcp/` | Helm chart: kubernetes-mcp-server and the Kubernetes RBAC for both groups |
+| `cluster/mcp-app.yaml` | The Teleport MCP app for one cluster, with the token header |
+| `cluster/apiserver/authentication-config.yaml` | API server configuration for self-managed clusters |
+| `docs/kubernetes-trust.md` | Trusting Teleport's tokens on self-managed clusters, EKS, AKS and GKE |
+| `demo/kind.yaml` | The quickstart cluster, with its API server trusting Teleport |
+| `demo/namespaces.yaml` | The six demo namespaces, each opened to the demo presenter's role |
+| `demo/roles.yaml` | Role `sre-demo-operator`: break and watch the demo workloads through Teleport |
+| `demo/scenarios/` | The six broken workloads, one file each |
+| `demo/values.yaml` | Chart values that open the demo namespaces to approved changes |

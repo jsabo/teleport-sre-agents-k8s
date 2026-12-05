@@ -1,0 +1,47 @@
+# The namespace the agent runs in, the ServiceAccount whose token proves its
+# identity to Teleport, and the configuration of its tbot sidecar. Apply with
+# your proxy address filled in:
+#
+#   sed "s/PROXY_HOST/$PROXY/" agent/tbot.yaml | kubectl apply -f -
+#
+# The ServiceAccount has no Kubernetes permissions; the agent reaches clusters
+# only through Teleport.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sre-agent
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sre-agent
+  namespace: sre-agent
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sre-agent-tbot
+  namespace: sre-agent
+data:
+  tbot.yaml: |
+    version: v2
+    proxy_server: PROXY_HOST:443
+    onboarding:
+      join_method: kubernetes
+      token: sre-agent-k8s
+    # The bot's certificates stay in memory; tbot joins again after a restart.
+    storage:
+      type: memory
+    services:
+      # Lets tsh in the HolmesGPT container sign in as the bot, with no
+      # prompt: tsh finds it through TELEPORT_LOGIN_AGENT_DIR.
+      - type: login-agent
+        destination:
+          type: directory
+          path: /run/tbot/agent
+      # The model API, through the Teleport LLM proxy app "anthropic", on a
+      # local port. The tunnel uses tbot's own certificate, so it keeps
+      # working while tsh holds an access request.
+      - type: application-tunnel
+        app_name: anthropic
+        listen: tcp://127.0.0.1:8484

@@ -1,0 +1,174 @@
+# Values for the HolmesGPT Helm chart (robusta/holmes 0.49.0): an SRE agent
+# that runs on a schedule and reaches Kubernetes only through Teleport.
+# Install with your proxy address and Teleport cluster name filled in; see the
+# README.
+#
+# The pod has two containers:
+#   tbot     Teleport's Machine ID agent, as a sidecar. It joins as the bot
+#            sre-agent-k8s with the pod's ServiceAccount token, lets tsh sign
+#            in as that bot, and tunnels the model API (agent/tbot.yaml).
+#   holmes   the HolmesGPT server. Its only route to a cluster is
+#            `tsh mcp connect sre-mcp-<cluster>`; its own Kubernetes tools are
+#            off, and its ServiceAccount has no Kubernetes permissions.
+
+# HolmesGPT 0.49.0 with tsh 19.0.2 added (image/Dockerfile).
+registry: ghcr.io/jsabo
+image: teleport-sre-agents-k8s:holmes-0.49.0-tsh-19.0.2
+
+customServiceAccountName: sre-agent   # created by agent/tbot.yaml
+createServiceAccount: false
+k8sRBAC: false
+
+# The operator runs the checks in agent/check.yaml.
+operator:
+  enabled: true
+  registry: robustadev
+  image: holmes-operator:0.49.0@sha256:6a12138af44e4f032a996e8e36b098c7c65c7b9940d292f5c18693c2e42f8456
+  # How long the operator waits for one run. A run that takes longer is
+  # started again while the first keeps going, so keep this well above the
+  # slowest run.
+  holmesApiTimeout: 600
+
+# Both containers run as the same user: tbot's sign-in socket and certificate
+# are readable only by it. (The HolmesGPT image has user nobody, 65534.)
+containerSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  runAsGroup: 65534
+  allowPrivilegeEscalation: false
+  capabilities: {drop: ["ALL"]}
+
+toolsets:
+  # Built-in toolsets that would reach outside Teleport: off.
+  kubernetes/core: {enabled: false}
+  kubernetes/logs: {enabled: false}
+  robusta: {enabled: false}
+  internet: {enabled: false}
+  prometheus/metrics: {enabled: false}
+  connectivity_check: {enabled: false}
+  skills: {enabled: true}
+  # The shell can run only these commands: sign in, and find, read and file
+  # access requests. Teleport decides what the agent may request.
+  bash:
+    enabled: true
+    config:
+      builtin_allowlist: none
+      allow:
+        - tsh logout
+        - tsh login
+        - tsh status
+        - tsh version
+        - tsh request ls
+        - tsh request search
+        - tsh request create
+
+# The clusters the agent can reach: one MCP server each, connecting to the
+# cluster's Teleport MCP app sre-mcp-<cluster>. To add a cluster, copy the
+# entry and put its name in all three places.
+mcp_servers:
+  demo:
+    description: Kubernetes cluster demo, through Teleport.
+    config:
+      mode: stdio
+      command: tsh
+      args: [mcp, connect, sre-mcp-demo]
+      # MCP servers start with a minimal environment; tsh needs these to
+      # sign in as the bot.
+      env:
+        TELEPORT_PROXY: PROXY_HOST
+        TELEPORT_LOGIN_AGENT_DIR: /run/tbot/agent
+        TELEPORT_HOME: /tmp/tsh
+        TELEPORT_TOOLS_VERSION: "off"
+
+# The model, through the Teleport LLM proxy app that tbot tunnels to
+# 127.0.0.1:8484. Teleport authenticates the bot; the key is a placeholder.
+# Use the Bedrock model ID: with the short name claude-sonnet-5, LiteLLM sends
+# a request field that Bedrock rejects.
+modelList:
+  sonnet:
+    model: anthropic/anthropic.claude-sonnet-5
+    api_base: http://127.0.0.1:8484
+    api_key: teleport
+    max_tokens: 16000
+    custom_args:
+      max_context_size: 200000
+
+additionalEnvVars:
+  - {name: HOME, value: /tmp}
+  - {name: HOLMES_CONFIGPATH_DIR, value: /tmp/.holmes}
+  - {name: TELEPORT_PROXY, value: PROXY_HOST}
+  - {name: TELEPORT_LOGIN_AGENT_DIR, value: /run/tbot/agent}
+  - {name: TELEPORT_HOME, value: /tmp/tsh}
+  # Use the tsh in the image, not one matched to the cluster's version.
+  - {name: TELEPORT_TOOLS_VERSION, value: "off"}
+  # Re-list each MCP server's tools every 30 seconds, so the write tools
+  # appear in the run after an approved request is used, and go away after.
+  - {name: TOOLSET_STATUS_REFRESH_INTERVAL_SECONDS, value: "30"}
+  # HolmesGPT caps each shell command's memory; tsh needs more than the
+  # default.
+  - {name: TOOL_MEMORY_LIMIT_MB, value: "4096"}
+
+initContainers:
+  # Native sidecar: starts first, keeps running beside HolmesGPT.
+  - name: tbot
+    image: public.ecr.aws/gravitational/teleport-distroless:19.0.2@sha256:3e9fb51986a4761f6641d2b816a2351b02e4a833456636350f02a2c4a0a1ced1
+    restartPolicy: Always
+    command: [/usr/local/bin/tbot]
+    args: [start, -c, /config/tbot.yaml, --diag-addr, "0.0.0.0:3011"]
+    env:
+      - {name: KUBERNETES_TOKEN_PATH, value: /var/run/secrets/tokens/join-sa-token}
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      runAsGroup: 65534
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities: {drop: ["ALL"]}
+    # HolmesGPT starts once tbot has joined and both services are up.
+    startupProbe:
+      httpGet: {path: /readyz, port: 3011}
+      periodSeconds: 2
+      failureThreshold: 90
+    volumeMounts:
+      - {name: tbot-config, mountPath: /config, readOnly: true}
+      - {name: join-sa-token, mountPath: /var/run/secrets/tokens, readOnly: true}
+      - {name: tbot-run, mountPath: /run/tbot}
+  # Signs tsh in once before HolmesGPT starts, so HolmesGPT can list the MCP
+  # servers' tools at startup. Each run signs in again.
+  - name: tsh-login
+    image: ghcr.io/jsabo/teleport-sre-agents-k8s:holmes-0.49.0-tsh-19.0.2
+    command: [tsh, login, --proxy=PROXY_HOST]
+    env:
+      - {name: HOME, value: /tmp}
+      - {name: TELEPORT_HOME, value: /tmp/tsh}
+      - {name: TELEPORT_LOGIN_AGENT_DIR, value: /run/tbot/agent}
+      - {name: TELEPORT_TOOLS_VERSION, value: "off"}
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      runAsGroup: 65534
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities: {drop: ["ALL"]}
+    volumeMounts:
+      - {name: tmp-volume, mountPath: /tmp}
+      - {name: tbot-run, mountPath: /run/tbot}
+
+additionalVolumes:
+  - name: tbot-config
+    configMap: {name: sre-agent-tbot}   # agent/tbot.yaml
+  # The pod's proof of identity for the Teleport join: a ServiceAccount token
+  # for this pod only, with the Teleport cluster as its audience. The kubelet
+  # renews it.
+  - name: join-sa-token
+    projected:
+      sources:
+        - serviceAccountToken:
+            path: join-sa-token
+            expirationSeconds: 600
+            audience: TELEPORT_CLUSTER_NAME
+  # tbot's sign-in socket, shared with HolmesGPT.
+  - name: tbot-run
+    emptyDir: {}
+additionalVolumeMounts:
+  - {name: tbot-run, mountPath: /run/tbot}

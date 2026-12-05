@@ -1,0 +1,20 @@
+# The agent's schedule and what it checks. The HolmesGPT operator starts a
+# run every 5 minutes; each run follows the skill teleport-autonomous-fix.
+# The check fails while anything it covers is unhealthy, so
+# `kubectl -n sre-agent get scheduledhealthcheck` shows the latest result.
+#
+# To check other namespaces or clusters, edit the query, then
+# `kubectl apply -f agent/check.yaml`. Keep agent/check-now.yaml the same.
+apiVersion: holmesgpt.dev/v1alpha1
+kind: ScheduledHealthCheck
+metadata:
+  name: sre-agent
+  namespace: sre-agent
+spec:
+  schedule: "*/5 * * * *"
+  model: sonnet
+  query: >-
+    Load the skill teleport-autonomous-fix, then follow its steps in order,
+    starting with step 1, for every namespace whose name starts with demo- on
+    Kubernetes cluster demo. The check passes only if every workload in those
+    namespaces is healthy at the end of the run.

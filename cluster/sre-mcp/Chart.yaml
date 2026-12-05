@@ -1,0 +1,8 @@
+apiVersion: v2
+name: sre-mcp
+description: >-
+  SRE agents' only path to one Kubernetes cluster: kubernetes-mcp-server
+  behind Teleport MCP access, acting as the caller on the Kubernetes API.
+type: application
+version: 0.1.0
+appVersion: v0.1.3
