@@ -310,6 +310,15 @@ broken one:
 kubectl apply -f demo/scenarios/
 ```
 
+An approved request stays valid for 30 minutes after it was filed, and the
+agent uses it again if the same workload breaks the same way within that
+time. To make the agent ask again, delete the agent's old requests first:
+
+```bash
+tsh request ls
+tctl requests rm <request ID>
+```
+
 ## Where to see what the agent did
 
 | What | Where |
@@ -506,6 +515,9 @@ cluster the agent runs in.
   30 minutes, not one specific call, and approved requests for the same
   cluster share one switch. The skill tells HolmesGPT to make only the calls
   in approved reasons, and the audit log shows exactly which calls it made.
+  Within those 30 minutes, the agent applies an approved change again if the
+  workload breaks the same way again; `tctl requests rm` ends a request
+  early.
 - A fix takes two runs after approval: up to ten minutes on the default
   schedule. `agent/check-now.yaml` starts a run at once.
 - A request waits at most 30 minutes for approval (`max_duration` in
