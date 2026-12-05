@@ -26,15 +26,15 @@ written.
 
 ### 1. Start read-only, with a fresh certificate
 
-Run these two commands, one after the other:
+Before any other tool call, run this one command, and wait for it:
 
 ```
-tsh logout
-tsh login
+tsh logout; tsh login
 ```
 
 `tsh login` signs in as your own Teleport bot, with no prompt. Do this at
-the start of every run, even if the last run switched to a request.
+the start of every run, even if the last run switched to a request. Every
+other tool uses this sign-in, so never run it alongside other tools.
 
 ### 2. List your access requests
 
@@ -106,7 +106,7 @@ all of them. Handle other clusters in later runs.
      fails, stop and report the error; do not try a different change.
   3. Read the workload again until it is healthy, or report that it is not.
      To wait, just read again; the shell cannot run `sleep`.
-  4. Return to read-only: `tsh logout`, then `tsh login`.
+  4. Return to read-only: `tsh logout; tsh login`.
 * **If you do not have that tool:** the write tools appear only in the run
   after a switch. Run `tsh login --request-id=<request ID>` and end the run.
   Report that the change will be applied in the next run.

@@ -13,7 +13,7 @@
 
 # HolmesGPT 0.49.0 with tsh 19.0.2 added (image/Dockerfile).
 registry: ghcr.io/jsabo
-image: teleport-sre-agents-k8s:holmes-0.49.0-tsh-19.0.2
+image: teleport-sre-agents-k8s:holmes-0.49.0-tsh-19.0.2@sha256:5b912e1154d0c9feac8437dfe113141f4a9ed7796fab25f0a858c3cacabbbf95
 
 customServiceAccountName: sre-agent   # created by agent/tbot.yaml
 createServiceAccount: false
@@ -136,7 +136,7 @@ initContainers:
   # Signs tsh in once before HolmesGPT starts, so HolmesGPT can list the MCP
   # servers' tools at startup. Each run signs in again.
   - name: tsh-login
-    image: ghcr.io/jsabo/teleport-sre-agents-k8s:holmes-0.49.0-tsh-19.0.2
+    image: ghcr.io/jsabo/teleport-sre-agents-k8s:holmes-0.49.0-tsh-19.0.2@sha256:5b912e1154d0c9feac8437dfe113141f4a9ed7796fab25f0a858c3cacabbbf95
     command: [tsh, login, --proxy=PROXY_HOST]
     env:
       - {name: HOME, value: /tmp}

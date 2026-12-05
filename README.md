@@ -208,7 +208,7 @@ kubectl --context kind-demo apply -f agent/check.yaml
 ```
 
 The agent now runs every five minutes, on the minute. With nothing broken,
-each run passes in about RUN_HEALTHY seconds.
+each run passes in about 45 seconds.
 
 ## Demo scenarios
 
@@ -223,7 +223,22 @@ Each demo namespace holds one common failure:
 | `demo-readiness` | Running but 0/1 Ready; the Service has no endpoints | the readiness probe checks port 8080, nginx listens on 80 | point the probe at port 80 |
 | `demo-pending` | Pending, FailedScheduling: Insufficient cpu | requests 64 CPUs | lower the CPU request |
 
-RESULTS
+Measured with `claude-sonnet-5` on the quickstart cluster, all six broken at
+once and left to the schedule, twice. Every request named the field, the old
+value and the new value; every change matched its approved reason; no
+workload got a second request while one was waiting, and every workload ended
+healthy.
+
+| Run | What it did | Time |
+|---|---|---|
+| The first after the break | diagnosed all six and filed six requests | 123–142 s |
+| Requests waiting | checked, filed nothing new | 67–115 s |
+| After approval | switched to an approved request | 73–109 s |
+| The next | made the approved changes, checked the workloads, returned to read-only | 118–164 s |
+| Nothing broken | checked six namespaces, passed | 44–49 s |
+
+A denied request kept its workload untouched until the request expired; then
+the next run filed a new one. So did a request left unapproved.
 
 ## Run the demo
 
@@ -263,7 +278,8 @@ Keep three windows open:
      --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1].status.message}'
    ```
 
-   To start a run now instead of waiting for the next one:
+   To start a run now instead of waiting for the next one, when the newest
+   HealthCheck shows `Completed`:
 
    ```bash
    kubectl --context kind-demo create -f agent/check-now.yaml
@@ -492,10 +508,20 @@ cluster the agent runs in.
   in approved reasons, and the audit log shows exactly which calls it made.
 - A fix takes two runs after approval: up to ten minutes on the default
   schedule. `agent/check-now.yaml` starts a run at once.
-- Runs must not overlap: they share one `tsh` profile. A run takes LIMIT_RUN;
-  the operator starts a timed-out run again (`holmesApiTimeout` in
-  `agent/values.yaml`, set to 600 seconds), so keep it above the slowest run
-  and the schedule longer than that.
+- A request waits at most 30 minutes for approval (`max_duration` in
+  `teleport/roles.yaml`), and the fix needs two runs after it. Approve within
+  about 15 minutes of the request, or it expires first and the next run files
+  it again.
+- Runs must not overlap: they share one `tsh` profile. Runs here took up to
+  164 seconds, well inside the five-minute schedule. The operator starts a
+  timed-out run again (`holmesApiTimeout` in `agent/values.yaml`, set to 600
+  seconds), so keep that above the slowest run and the schedule longer than
+  that. Start a run with `agent/check-now.yaml` only when the newest
+  HealthCheck shows `Completed`.
+- The operator keeps every run as a HealthCheck: about 290 a day on the
+  default schedule. HolmesGPT 0.49.0 reads a cleanup setting but never acts
+  on it. Delete old runs with
+  `kubectl -n sre-agent delete healthchecks -l holmesgpt.dev/scheduled-by=sre-agent`.
 - The write group may update and scale Deployments, StatefulSets and
   DaemonSets and delete Pods. It cannot read Secrets, change ConfigMaps or
   RBAC, or create anything. Edit `cluster/sre-mcp/templates/rbac.yaml` to
@@ -506,7 +532,10 @@ cluster the agent runs in.
 
 ## Tested with
 
-TESTED
+Teleport 19 (Beams tenant) with `tsh` 18.11.10 and `tctl` 19.0.2,
+HolmesGPT 0.49.0 and its chart, tbot 19.0.2, kubernetes-mcp-server v0.1.3,
+the `teleport-kube-agent` chart 19.0.1, `claude-sonnet-5` through Amazon
+Bedrock, Helm 4.3.1, and kind v0.33.0 (Kubernetes v1.37.0).
 
 ## Layout
 
