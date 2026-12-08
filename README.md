@@ -22,6 +22,12 @@ added.
 To hand an agent one incident at a time instead, in a short-lived sandbox,
 see [teleport-sre-agents-beams](https://github.com/jsabo/teleport-sre-agents-beams).
 
+To check only when a real alert fires, instead of every five minutes
+regardless of whether anything is broken, see
+[teleport-agents-on-call](https://github.com/jsabo/teleport-agents-on-call):
+a standing bot spawns one short-lived sandbox per alert, so cost tracks real
+incidents instead of a fixed schedule.
+
 ## What you'll see
 
 1. You break workloads with `kubectl apply`, through Teleport: a container
