@@ -12,8 +12,9 @@ which tools it may call, records every call with its arguments, and the calls
 reach Kubernetes as the bot, not a shared service account. Until a request is
 approved it can read, and nothing else.
 
-Everything is standard parts: Teleport roles, Access Requests, Machine ID and
-MCP access, the upstream
+Everything is standard parts: Teleport roles,
+[Access Requests](https://goteleport.com/docs/identity-governance/access-requests/),
+Machine ID and MCP access, the upstream
 [kubernetes-mcp-server](https://github.com/containers/kubernetes-mcp-server),
 Kubernetes RBAC, and the HolmesGPT Helm chart. There is no custom code. The
 one image this repository builds is HolmesGPT's own, with Teleport's `tsh`
