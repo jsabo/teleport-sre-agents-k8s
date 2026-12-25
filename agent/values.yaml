@@ -8,7 +8,7 @@
 #            sre-agent-k8s with the pod's ServiceAccount token, lets tsh sign
 #            in as that bot, and tunnels the model API (agent/tbot.yaml).
 #   holmes   the HolmesGPT server. Its only route to a cluster is
-#            `tsh mcp connect sre-mcp-<cluster>`; its own Kubernetes tools are
+#            `tsh mcp connect k8s-mcp-<cluster>`; its own Kubernetes tools are
 #            off, and its ServiceAccount has no Kubernetes permissions.
 
 # HolmesGPT 0.49.0 with tsh 19.0.2 added (image/Dockerfile).
@@ -63,15 +63,15 @@ toolsets:
         - tsh request create
 
 # The clusters the agent can reach: one MCP server each, connecting to the
-# cluster's Teleport MCP app sre-mcp-<cluster>. To add a cluster, copy the
+# cluster's Teleport MCP app k8s-mcp-<cluster>. To add a cluster, copy the
 # entry and put its name in all three places.
 mcp_servers:
-  demo:
-    description: Kubernetes cluster demo, through Teleport.
+  kind:
+    description: Kubernetes cluster kind, through Teleport.
     config:
       mode: stdio
       command: tsh
-      args: [mcp, connect, sre-mcp-demo]
+      args: [mcp, connect, k8s-mcp-kind]
       # MCP servers start with a minimal environment; tsh needs these to
       # sign in as the bot.
       env:

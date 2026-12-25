@@ -62,7 +62,7 @@ flowchart LR
 
 ## Quickstart: a demo cluster on your machine
 
-The quickstart creates a local Kubernetes cluster named `demo` with
+The quickstart creates a local Kubernetes cluster named `kind` with
 [kind](https://kind.sigs.k8s.io/), connects it to Teleport, and runs the agent
 in it. Every connection starts from the cluster and goes out to Teleport over
 HTTPS, so it works from a laptop behind NAT. To use a cluster you already
@@ -88,7 +88,7 @@ You need:
 git clone https://github.com/jsabo/teleport-sre-agents-k8s.git
 cd teleport-sre-agents-k8s
 PROXY=<your proxy>       # for example example.teleport.sh, without :443
-CLUSTER=demo
+CLUSTER=kind
 TELEPORT_CLUSTER_NAME=$(tsh status --format=json | jq -r .active.cluster)
 ```
 
@@ -130,8 +130,8 @@ tsh logout --proxy=$PROXY && tsh login --proxy=$PROXY
 sed "s/TELEPORT_PROXY/$PROXY/" demo/kind.yaml | kind create cluster --config=-
 ```
 
-Its API server already trusts Teleport's tokens for the app `sre-mcp-demo`.
-The install steps use kind's admin context, `kind-demo`; you run the demo
+Its API server already trusts Teleport's tokens for the app `k8s-mcp-kind`.
+The install steps use kind's admin context, `kind-kind`; you run the demo
 itself through Teleport.
 
 ### 4. Connect the cluster to Teleport
@@ -139,8 +139,8 @@ itself through Teleport.
 Create the namespaces the agent may fix and install the MCP server:
 
 ```bash
-kubectl --context kind-demo apply -f demo/namespaces.yaml
-helm upgrade --install sre-mcp cluster/sre-mcp --kube-context kind-demo \
+kubectl --context kind-kind apply -f demo/namespaces.yaml
+helm upgrade --install sre-mcp cluster/sre-mcp --kube-context kind-kind \
   --namespace sre-mcp --create-namespace \
   --set cluster=$CLUSTER --set teleportProxy=$PROXY \
   -f demo/values.yaml
@@ -155,7 +155,7 @@ tunnel out to Teleport:
 helm repo add teleport https://charts.releases.teleport.dev && helm repo update
 token=$(tctl tokens add --type=kube,app --ttl=15m --format=text)
 helm install teleport-sre-agent teleport/teleport-kube-agent --version 19.0.1 \
-  --kube-context kind-demo --namespace teleport-sre-agent --create-namespace \
+  --kube-context kind-kind --namespace teleport-sre-agent --create-namespace \
   --set 'roles=kube\,app' --set proxyAddr=$PROXY:443 --set authToken="$token" \
   --set kubeClusterName=$CLUSTER --set labels.sre-demo=enabled \
   --set "appResources[0].labels.mcp-cluster=$CLUSTER"
@@ -169,8 +169,8 @@ tsh mcp ls
 tsh kube ls
 ```
 
-`sre-mcp-demo` is listed as an MCP server; its Allowed Tools column shows your
-own roles' tools, not the agent's. `demo` is listed as a Kubernetes cluster.
+`k8s-mcp-kind` is listed as an MCP server; its Allowed Tools column shows your
+own roles' tools, not the agent's. `kind` is listed as a Kubernetes cluster.
 
 ### 5. Create the agent's bot
 
@@ -180,7 +180,7 @@ token the cluster signs; the command pins the cluster's public signing keys
 in it:
 
 ```bash
-sed "s|CLUSTER_JWKS|$(kubectl --context kind-demo get --raw /openid/v1/jwks)|" teleport/bot.yaml | tctl create -f
+sed "s|CLUSTER_JWKS|$(kubectl --context kind-kind get --raw /openid/v1/jwks)|" teleport/bot.yaml | tctl create -f
 ```
 
 ### 6. Install the agent
@@ -189,11 +189,11 @@ Create its namespace, ServiceAccount and tbot configuration, then install
 HolmesGPT with its operator:
 
 ```bash
-sed "s/PROXY_HOST/$PROXY/" agent/tbot.yaml | kubectl --context kind-demo apply -f -
+sed "s/PROXY_HOST/$PROXY/" agent/tbot.yaml | kubectl --context kind-kind apply -f -
 helm repo add robusta https://robusta-charts.storage.googleapis.com && helm repo update
 sed -e "s/PROXY_HOST/$PROXY/g" -e "s/TELEPORT_CLUSTER_NAME/$TELEPORT_CLUSTER_NAME/" agent/values.yaml |
   helm install sre-agent robusta/holmes --version 0.49.0 \
-    --kube-context kind-demo --namespace sre-agent -f - \
+    --kube-context kind-kind --namespace sre-agent -f - \
     --set-file customSkills.teleport-autonomous-fix.content=agent/skills/teleport-autonomous-fix/SKILL.md \
     --wait
 ```
@@ -202,16 +202,16 @@ Check that the pod is `2/2 Running` and that HolmesGPT reached the cluster's
 MCP server:
 
 ```bash
-kubectl --context kind-demo -n sre-agent get pods
-kubectl --context kind-demo -n sre-agent logs deploy/sre-agent-holmes -c holmes | grep 'Toolset demo'
+kubectl --context kind-kind -n sre-agent get pods
+kubectl --context kind-kind -n sre-agent logs deploy/sre-agent-holmes -c holmes | grep 'Toolset kind'
 ```
 
-The log shows `✅ Toolset demo` about 30 seconds after the pod starts.
+The log shows `✅ Toolset kind` about 30 seconds after the pod starts.
 
 ### 7. Start the schedule
 
 ```bash
-kubectl --context kind-demo apply -f agent/check.yaml
+kubectl --context kind-kind apply -f agent/check.yaml
 ```
 
 The agent now runs every five minutes, on the minute. With nothing broken,
@@ -262,7 +262,7 @@ Keep three windows open:
    as you, and each one is in the audit log:
 
    ```bash
-   tsh kube login demo
+   tsh kube login kind
    kubectl apply -f demo/scenarios/
    kubectl -n demo-disk-full get pods -w
    ```
@@ -275,13 +275,13 @@ Keep three windows open:
    broken workload and what happens next:
 
    ```bash
-   kubectl --context kind-demo -n sre-agent get healthchecks -w
+   kubectl --context kind-kind -n sre-agent get healthchecks -w
    ```
 
    To see the latest run's message:
 
    ```bash
-   kubectl --context kind-demo -n sre-agent get healthchecks \
+   kubectl --context kind-kind -n sre-agent get healthchecks \
      --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1].status.message}'
    ```
 
@@ -289,7 +289,7 @@ Keep three windows open:
    HealthCheck shows `Completed`:
 
    ```bash
-   kubectl --context kind-demo create -f agent/check-now.yaml
+   kubectl --context kind-kind create -f agent/check-now.yaml
    ```
 
 3. **Approve.** Within five minutes the agent files one request per broken
@@ -360,14 +360,14 @@ configure the cluster's API server.
    listed namespace does not exist. Skip `demo/namespaces.yaml` unless you
    want the scenarios there too.
 4. **Serve only the app.** In quickstart step 4, use your cluster's context
-   instead of `kind-demo`, create the token with `--type=app`, and install
+   instead of `kind-kind`, create the token with `--type=app`, and install
    the agent with `--set roles=app`, without `kubeClusterName` and `labels`.
    Your cluster is usually already in Teleport Kubernetes Access, and a
    second Kubernetes Service under the same name would conflict with it.
 
 **Tell the agent about it.**
 
-1. In `agent/values.yaml`, copy the `demo` entry under `mcp_servers` and put
+1. In `agent/values.yaml`, copy the `kind` entry under `mcp_servers` and put
    the cluster's name in all three places.
 2. In `agent/check.yaml` and `agent/check-now.yaml`, name the cluster and the
    namespaces to check in the query.
@@ -415,10 +415,10 @@ cluster the agent runs in.
    the model API.
 3. **One path to each cluster.** The Helm chart `cluster/sre-mcp` runs
    kubernetes-mcp-server in the cluster, and Teleport serves it as the MCP
-   app `sre-mcp-<cluster>`. (MCP, the Model Context Protocol, is how agents
+   app `k8s-mcp-<cluster>`. (MCP, the Model Context Protocol, is how agents
    call tools.) HolmesGPT's own Kubernetes tools are off and its
    ServiceAccount has no permissions; its only route to a cluster is
-   `tsh mcp connect sre-mcp-<cluster>`.
+   `tsh mcp connect k8s-mcp-<cluster>`.
 4. **Reads are standing.** The role `sre-agent` allows ten read tools: pods,
    events, logs and resources. Teleport hides every other tool.
 5. **Writes need an approved request.** The bot holds `sre-agent` directly
@@ -458,13 +458,13 @@ cluster the agent runs in.
 |---|---|
 | `unknown field "direct_unscoped_role_assignment"` from `tctl create` | `tctl` is older than 19.0.0. Some tenants' client tools lag the cluster: install `tctl` 19 and run it with `TELEPORT_TOOLS_VERSION=off`. |
 | The tbot container restarts; its log shows a join error | the join token's signing keys do not match the cluster the pod runs in, or the audience is not the Teleport cluster name. Re-run quickstart step 5 with the right context, and check `TELEPORT_CLUSTER_NAME`. |
-| `❌ Toolset demo` in the HolmesGPT log | `tsh` could not reach `sre-mcp-demo`: check `tsh mcp ls` as yourself, and the `tsh-login` init container's log. |
+| `❌ Toolset kind` in the HolmesGPT log | `tsh` could not reach `k8s-mcp-kind`: check `tsh mcp ls` as yourself, and the `tsh-login` init container's log. |
 | A run's message says it could not call the model, or `output_format` | the LLM proxy app is missing, has another name than in `agent/tbot.yaml`, or does not allow the model `anthropic.claude-sonnet-5`. |
 | A run's message says the change will be applied in the next run, again and again | the run started less than 30 seconds after the switch; the next one applies it. If it repeats, check that `TOOLSET_STATUS_REFRESH_INTERVAL_SECONDS` is set. |
 | A tool call fails with 401 | the API server does not accept the token: check the API server trust, and that the Application Service is v19. |
 | A tool call fails with 403 naming `teleport-oidc:bot-sre-agent-k8s` | Kubernetes RBAC refused it: a namespace not in `remediateNamespaces`, or a Secret. |
-| `sre-mcp-<cluster>` missing from `tsh mcp ls`, or `demo` missing from `tsh kube ls` | no Teleport agent serves it: check the `teleport-sre-agent` pod and its `mcp-cluster` label. With kind, the machine running it must be awake. |
-| Your own `kubectl` returns Forbidden | `sre-demo-operator` reaches only the `demo-*` namespaces, one at a time. For admin work on the quickstart cluster, add `--context kind-demo`. |
+| `k8s-mcp-<cluster>` missing from `tsh mcp ls`, or `kind` missing from `tsh kube ls` | no Teleport agent serves it: check the `teleport-sre-agent` pod and its `mcp-cluster` label. With kind, the machine running it must be awake. |
+| Your own `kubectl` returns Forbidden | `sre-demo-operator` reaches only the `demo-*` namespaces, one at a time. For admin work on the quickstart cluster, add `--context kind-kind`. |
 
 ## Uninstall
 
@@ -472,10 +472,10 @@ cluster the agent runs in.
    CustomResourceDefinitions behind; delete them too:
 
    ```bash
-   kubectl --context kind-demo delete -f agent/check.yaml
-   helm uninstall sre-agent -n sre-agent --kube-context kind-demo --wait
-   kubectl --context kind-demo delete -f agent/tbot.yaml
-   kubectl --context kind-demo delete crd healthchecks.holmesgpt.dev \
+   kubectl --context kind-kind delete -f agent/check.yaml
+   helm uninstall sre-agent -n sre-agent --kube-context kind-kind --wait
+   kubectl --context kind-kind delete -f agent/tbot.yaml
+   kubectl --context kind-kind delete crd healthchecks.holmesgpt.dev \
      scheduledhealthchecks.holmesgpt.dev triggeredhealthchecks.holmesgpt.dev
    tctl bots rm sre-agent-k8s
    tctl tokens rm sre-agent-k8s
@@ -487,15 +487,15 @@ cluster the agent runs in.
    (and makes the commands in step 1 unnecessary):
 
    ```bash
-   helm uninstall teleport-sre-agent -n teleport-sre-agent --kube-context kind-demo
-   tctl rm app/sre-mcp-demo
-   kind delete cluster --name demo
+   helm uninstall teleport-sre-agent -n teleport-sre-agent --kube-context kind-kind
+   tctl rm app/k8s-mcp-kind
+   kind delete cluster --name kind
    ```
 
    For your own cluster:
 
    ```bash
-   tctl rm app/sre-mcp-<cluster>
+   tctl rm app/k8s-mcp-<cluster>
    helm uninstall teleport-sre-agent -n teleport-sre-agent
    helm uninstall sre-mcp -n sre-mcp
    kubectl delete namespace sre-mcp teleport-sre-agent
