@@ -1,9 +1,9 @@
 # An AI agent that watches Kubernetes and fixes it, with a person approving every change in Teleport
 
 [HolmesGPT](https://github.com/HolmesGPT/holmesgpt), an open source SRE
-agent, runs in your Kubernetes cluster as a Machine ID bot — its own Teleport
-identity, not a shared service account — and checks your workloads every five
-minutes. It can read, and nothing else, until a person approves a specific
+agent, runs in your Kubernetes cluster as a Machine ID bot: its own Teleport
+identity, not a shared service account. It checks your workloads every five
+minutes, and it can read, and nothing else, until a person approves a specific
 change: when something is broken, the agent works out the root cause and
 files a Teleport Access Request naming the exact change. Teleport decides
 which tools it may call and records every call with its arguments. Nobody
@@ -28,9 +28,9 @@ incidents instead of a fixed schedule.
 
 ## What you'll see
 
-Break a workload through Teleport, and the agent diagnoses it, files an
-Access Request naming the exact change, and — once you approve it — makes
-that one change and returns to read-only. The full walkthrough with commands
+Break a workload through Teleport. The agent diagnoses it, files an Access
+Request naming the exact change, and once you approve it, makes that one
+change and returns to read-only. The full walkthrough with commands
 is in [Run the demo](#run-the-demo); here's the architecture:
 
 ```mermaid
@@ -522,7 +522,7 @@ cluster the agent runs in.
   about 15 minutes of the request, or it expires first and the next run files
   it again.
 - Runs must not overlap: they share one `tsh` profile. Runs here took up to
-  164 seconds, well inside the five-minute schedule — don't shorten the
+  164 seconds, well inside the five-minute schedule. Don't shorten the
   schedule below that without re-measuring.
 - The operator starts a timed-out run again (`holmesApiTimeout` in
   `agent/values.yaml`, set to 600 seconds), so keep that above the slowest
