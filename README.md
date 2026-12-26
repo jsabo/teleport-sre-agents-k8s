@@ -1,16 +1,13 @@
 # An AI agent that watches Kubernetes and fixes it, with a person approving every change in Teleport
 
 [HolmesGPT](https://github.com/HolmesGPT/holmesgpt), an open source SRE
-agent, runs in your Kubernetes cluster and checks your workloads every five
-minutes. When something is broken it works out the root cause and files a
-Teleport Access Request that names the exact change. A person approves it in
-Teleport, and the agent makes that one change. Nobody runs the agent; the only
-human step is the approval.
-
-The agent has its own Teleport identity, a Machine ID bot. Teleport decides
-which tools it may call, records every call with its arguments, and the calls
-reach Kubernetes as the bot, not a shared service account. Until a request is
-approved it can read, and nothing else.
+agent, runs in your Kubernetes cluster as a Machine ID bot — its own Teleport
+identity, not a shared service account — and checks your workloads every five
+minutes. It can read, and nothing else, until a person approves a specific
+change: when something is broken, the agent works out the root cause and
+files a Teleport Access Request naming the exact change. Teleport decides
+which tools it may call and records every call with its arguments. Nobody
+runs the agent; the only human step is the approval.
 
 Everything is standard parts: Teleport roles,
 [Access Requests](https://goteleport.com/docs/identity-governance/access-requests/),
@@ -31,18 +28,10 @@ incidents instead of a fixed schedule.
 
 ## What you'll see
 
-1. You break workloads with `kubectl apply`, through Teleport: a container
-   killed for using too much memory, a volume that fills up, a typo in a
-   ConfigMap name.
-2. Within five minutes the agent's next scheduled run reads the cluster
-   through Teleport, works out each root cause, and files one Access Request
-   per broken workload. Each request names the field, the old value and the
-   new value.
-3. You approve the requests in the Teleport Web UI.
-4. Within the next two runs the agent makes exactly those changes, and the
-   workloads are healthy again. It is read-only again after each change.
-5. The audit log shows every tool call with its arguments, every request, and
-   who approved it.
+Break a workload through Teleport, and the agent diagnoses it, files an
+Access Request naming the exact change, and — once you approve it — makes
+that one change and returns to read-only. The full walkthrough with commands
+is in [Run the demo](#run-the-demo); here's the architecture:
 
 ```mermaid
 flowchart LR
@@ -301,8 +290,8 @@ Keep three windows open:
    tsh request review --approve --reason="<why>" <request ID>
    ```
 
-   A request expires 30 minutes after the agent filed it, approved or not. If
-   one expires before it is approved, the next run files a new one.
+   Approve within the request's 30-minute window (see [Limits](#limits)) or it
+   expires and the next run files a new one.
 
 4. **Watch the fix land.** The next run switches to an approved request; the
    run after that makes the changes, checks the workloads, and returns to
@@ -317,9 +306,9 @@ broken one:
 kubectl apply -f demo/scenarios/
 ```
 
-An approved request stays valid for 30 minutes after it was filed, and the
-agent uses it again if the same workload breaks the same way within that
-time. To make the agent ask again, delete the agent's old requests first:
+An approved request stays valid for the rest of its 30-minute window (see
+[Limits](#limits)), and the agent reuses it if the same workload breaks the
+same way again. To make the agent ask again, delete the old request first:
 
 ```bash
 tsh request ls
@@ -425,7 +414,8 @@ cluster the agent runs in.
    (`direct_unscoped_role_assignment` in `teleport/bot.yaml`), so it can file
    Access Requests like a user. It requests the role `sre-agent-write` on one
    cluster's app, with every change in the reason. A person approves or
-   denies it. An approval lasts at most 30 minutes.
+   denies it; see [Limits](#limits) for how long the request and the access it
+   grants are valid.
 6. **Two runs per fix.** HolmesGPT fixes each run's tool list when the run
    starts, and re-lists each MCP server's tools every 30 seconds. So the run
    that finds an approved request switches to it with
@@ -532,11 +522,12 @@ cluster the agent runs in.
   about 15 minutes of the request, or it expires first and the next run files
   it again.
 - Runs must not overlap: they share one `tsh` profile. Runs here took up to
-  164 seconds, well inside the five-minute schedule. The operator starts a
-  timed-out run again (`holmesApiTimeout` in `agent/values.yaml`, set to 600
-  seconds), so keep that above the slowest run and the schedule longer than
-  that. Start a run with `agent/check-now.yaml` only when the newest
-  HealthCheck shows `Completed`.
+  164 seconds, well inside the five-minute schedule — don't shorten the
+  schedule below that without re-measuring.
+- The operator starts a timed-out run again (`holmesApiTimeout` in
+  `agent/values.yaml`, set to 600 seconds), so keep that above the slowest
+  run and the schedule longer than that. Start a run with
+  `agent/check-now.yaml` only when the newest HealthCheck shows `Completed`.
 - The operator keeps every run as a HealthCheck: about 290 a day on the
   default schedule. HolmesGPT 0.49.0 reads a cleanup setting but never acts
   on it. Delete old runs with
