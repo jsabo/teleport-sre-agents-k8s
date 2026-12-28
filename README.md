@@ -87,7 +87,6 @@ Run every command below from this directory, in this shell.
 
 ```bash
 tctl create -f teleport/roles.yaml
-tctl create -f demo/roles.yaml
 ```
 
 | Role | Give it to |
@@ -95,15 +94,14 @@ tctl create -f demo/roles.yaml
 | `sre-agent` | the agent's bot (step 5 does this) |
 | `sre-agent-approver` | the people who approve changes |
 | `sre-agent-write` | nobody: only an approved request grants it |
-| `sre-demo-operator` | the people who run the demo: break and watch the demo workloads through Teleport |
 
-Add `sre-agent-approver` and `sre-demo-operator` to yourself. For a local
-user (password or passkey), this keeps your other roles:
+Add `sre-agent-approver` to yourself. For a local user (password or
+passkey), this keeps your other roles:
 
 ```bash
 me=$(tsh status --format=json | jq -r .active.username)
 roles=$(tctl get "users/$me" --format=json | jq -r '.[0].spec.roles | join(",")')
-tctl users update "$me" --set-roles="$roles,sre-agent-approver,sre-demo-operator"
+tctl users update "$me" --set-roles="$roles,sre-agent-approver"
 ```
 
 With SSO, map the roles in your identity provider instead. Then sign out and
@@ -136,30 +134,27 @@ helm upgrade --install sre-mcp cluster/sre-mcp --kube-context kind-kind \
 ```
 
 Run a Teleport agent in the cluster. Its Application Service serves the
-agent's MCP app; its Kubernetes Service lets people reach the cluster through
-Teleport. It joins with a token that expires after 15 minutes and opens a
-tunnel out to Teleport:
+agent's MCP app. It joins with a token that expires after 15 minutes and
+opens a tunnel out to Teleport:
 
 ```bash
 helm repo add teleport https://charts.releases.teleport.dev && helm repo update
-token=$(tctl tokens add --type=kube,app --ttl=15m --format=text)
+token=$(tctl tokens add --type=app --ttl=15m --format=text)
 helm install teleport-sre-agent teleport/teleport-kube-agent --version 19.0.1 \
   --kube-context kind-kind --namespace teleport-sre-agent --create-namespace \
-  --set 'roles=kube\,app' --set proxyAddr=$PROXY:443 --set authToken="$token" \
-  --set kubeClusterName=$CLUSTER --set labels.sre-demo=enabled \
+  --set roles=app --set proxyAddr=$PROXY:443 --set authToken="$token" \
   --set "appResources[0].labels.mcp-cluster=$CLUSTER"
 ```
 
-Register the app and check both:
+Register the app and check it:
 
 ```bash
 sed "s/KUBE_CLUSTER/$CLUSTER/g" cluster/mcp-app.yaml | tctl create
 tsh mcp ls
-tsh kube ls
 ```
 
 `k8s-mcp-kind` is listed as an MCP server; its Allowed Tools column shows your
-own roles' tools, not the agent's. `kind` is listed as a Kubernetes cluster.
+own roles' tools, not the agent's.
 
 ### 5. Create the agent's bot
 
@@ -246,18 +241,17 @@ Keep three windows open:
 | A terminal watching the agent | each run's result |
 | The Teleport Web UI | the requests to approve, then the Audit Log |
 
-1. **Break the workloads.** Sign in to the demo cluster through Teleport,
-   break all six, and watch one. Your `kubectl` commands go through Teleport
-   as you, and each one is in the audit log:
+1. **Break the workloads.** Break all six and watch them. The agent reaches
+   this cluster through the MCP app, not through Teleport Kubernetes Access,
+   so this is plain `kubectl` against the local cluster, not something
+   audited by Teleport. The `demo: workload` label on each scenario's pods
+   (`demo/scenarios/`) picks out exactly these six pods across all six
+   namespaces:
 
    ```bash
-   tsh kube login kind
-   kubectl apply -f demo/scenarios/
-   kubectl -n demo-disk-full get pods -w
+   kubectl --context kind-kind apply -f demo/scenarios/
+   kubectl --context kind-kind get pods -A -l demo=workload -w
    ```
-
-   Watch one namespace at a time: `sre-demo-operator` reaches only the
-   `demo-*` namespaces, so `kubectl get pods -A` is refused.
 
 2. **Watch the agent.** In a second terminal. Each run is a HealthCheck; its
    result is `fail` while anything is broken, and its message lists each
@@ -322,7 +316,6 @@ tctl requests rm <request ID>
 | Each run's result and summary | `kubectl -n sre-agent get healthchecks`, and the `message` of each |
 | Every tool call, its arguments, and whether it was allowed | Web UI: Audit Log, MCP events, user `bot-sre-agent-k8s` |
 | Each request, its reason, and who reviewed it | Web UI: Access Requests, and the Audit Log |
-| Your own `kubectl` commands, such as breaking a workload | Web UI: Audit Log, Kubernetes request events |
 | Each Kubernetes API call the agent makes | the cluster's API audit log, if enabled, as `teleport-oidc:bot-sre-agent-k8s` |
 
 ## Use your own cluster
@@ -453,8 +446,7 @@ cluster the agent runs in.
 | A run's message says the change will be applied in the next run, again and again | the run started less than 30 seconds after the switch; the next one applies it. If it repeats, check that `TOOLSET_STATUS_REFRESH_INTERVAL_SECONDS` is set. |
 | A tool call fails with 401 | the API server does not accept the token: check the API server trust, and that the Application Service is v19. |
 | A tool call fails with 403 naming `teleport-oidc:bot-sre-agent-k8s` | Kubernetes RBAC refused it: a namespace not in `remediateNamespaces`, or a Secret. |
-| `k8s-mcp-<cluster>` missing from `tsh mcp ls`, or `kind` missing from `tsh kube ls` | no Teleport agent serves it: check the `teleport-sre-agent` pod and its `mcp-cluster` label. With kind, the machine running it must be awake. |
-| Your own `kubectl` returns Forbidden | `sre-demo-operator` reaches only the `demo-*` namespaces, one at a time. For admin work on the quickstart cluster, add `--context kind-kind`. |
+| `k8s-mcp-<cluster>` missing from `tsh mcp ls` | no Teleport agent serves it: check the `teleport-sre-agent` pod and its `mcp-cluster` label. With kind, the machine running it must be awake. |
 
 ## Uninstall
 
@@ -503,7 +495,6 @@ cluster the agent runs in.
    tctl rm role/sre-agent-write
    tctl rm role/sre-agent-approver
    tctl rm role/sre-agent
-   tctl rm role/sre-demo-operator
    ```
 
 ## Limits
@@ -565,7 +556,6 @@ Bedrock, Helm 4.3.1, and kind v0.33.0 (Kubernetes v1.37.0).
 | `cluster/apiserver/authentication-config.yaml` | API server configuration for self-managed clusters |
 | `docs/kubernetes-trust.md` | Trusting Teleport's tokens on self-managed clusters, EKS, AKS and GKE |
 | `demo/kind.yaml` | The quickstart cluster, with its API server trusting Teleport |
-| `demo/namespaces.yaml` | The six demo namespaces, each opened to the demo presenter's role |
-| `demo/roles.yaml` | Role `sre-demo-operator`: break and watch the demo workloads through Teleport |
-| `demo/scenarios/` | The six broken workloads, one file each |
+| `demo/namespaces.yaml` | The six demo namespaces |
+| `demo/scenarios/` | The six broken workloads, one file each, all labeled `demo: workload` |
 | `demo/values.yaml` | Chart values that open the demo namespaces to approved changes |
