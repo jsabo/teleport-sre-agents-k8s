@@ -199,7 +199,8 @@ kubectl --context kind-kind apply -f agent/check.yaml
 ```
 
 The agent now runs every five minutes, on the minute. With nothing broken,
-each run passes in about 45 seconds.
+each run passes in about 45 seconds. For a live demo, pause this right
+after — see [Run the demo](#run-the-demo).
 
 ## Demo scenarios
 
@@ -241,6 +242,91 @@ Keep three windows open:
 | A terminal watching the agent | each run's result |
 | The Teleport Web UI | the requests to approve, then the Audit Log |
 
+The schedule in `agent/check.yaml` checks every five minutes regardless of
+what you're doing by hand, and a scheduled run can land in the middle of
+yours and file duplicate requests for the same workloads — harmless
+(Teleport denies the duplicate), but confusing to watch live. Pause it
+first:
+
+```bash
+kubectl --context kind-kind -n sre-agent patch scheduledhealthcheck sre-agent \
+  --type=merge -p '{"spec":{"enabled":false}}'
+```
+
+Drive every stage yourself with `agent/check-now.yaml` instead of waiting on
+the clock. Each `kubectl create` against it starts a fresh run at once
+(`generateName`, no conflict with earlier runs):
+
+1. **Break, and run now:**
+
+   ```bash
+   kubectl --context kind-kind apply -f demo/scenarios/
+   kubectl --context kind-kind create -f agent/check-now.yaml
+   kubectl --context kind-kind -n sre-agent get healthchecks -w
+   ```
+
+   Wait for the newest HealthCheck to show `Completed` before continuing.
+
+2. **Approve all six at once, then run now again:**
+
+   ```bash
+   tsh request ls --format=json | jq -r '.[] | select(.spec.state==1) | .metadata.name' \
+     | xargs -I{} tsh request review --approve --reason="demo" {}
+   kubectl --context kind-kind create -f agent/check-now.yaml
+   kubectl --context kind-kind -n sre-agent get healthchecks -w
+   ```
+
+   Wait for `Completed` again — this run only switches to the approved
+   request, it doesn't apply the fix yet.
+
+3. **Run now a third time to apply the fixes:**
+
+   ```bash
+   kubectl --context kind-kind create -f agent/check-now.yaml
+   kubectl --context kind-kind get pods -A -l demo=workload -w
+   ```
+
+   Watch the pods turn healthy in the first terminal.
+
+Never fire `agent/check-now.yaml` again before the current HealthCheck shows
+`Completed`. Overlapping runs file duplicate requests for the same
+workloads, and Teleport denies the duplicates — harmless, but it adds noise
+and confusion mid-demo.
+
+When you're done, resume the schedule:
+
+```bash
+kubectl --context kind-kind -n sre-agent patch scheduledhealthcheck sre-agent \
+  --type=merge -p '{"spec":{"enabled":true}}'
+```
+
+**Reset for the next demo.** Apply the scenarios again, all of them or one
+file, as often as you like. Because the Deployments use the `Recreate`
+strategy, the fixed pod is replaced rather than kept running beside the
+broken one:
+
+```bash
+kubectl apply -f demo/scenarios/
+```
+
+An approved request stays valid for the rest of its 30-minute window (see
+[Limits](#limits)), and the agent reuses it if the same workload breaks the
+same way again. To make the agent ask again, delete the old request first:
+
+```bash
+tsh request ls
+tctl requests rm <request ID>
+```
+
+### Run it on the real 5-minute schedule
+
+This is the product's actual steady-state behavior: no pausing, no
+`agent/check-now.yaml`, each stage waits for its own slot in the schedule.
+It takes 20-40 minutes end to end (see the timing table in [Demo
+scenarios](#demo-scenarios)), so it isn't the path to use for a timed demo
+slot — and don't run it at the same time as the manual path above; the two
+will race.
+
 1. **Break the workloads.** Break all six and watch them. The agent reaches
    this cluster through the MCP app, not through Teleport Kubernetes Access,
    so this is plain `kubectl` against the local cluster, not something
@@ -268,13 +354,6 @@ Keep three windows open:
      --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1].status.message}'
    ```
 
-   To start a run now instead of waiting for the next one, when the newest
-   HealthCheck shows `Completed`:
-
-   ```bash
-   kubectl --context kind-kind create -f agent/check-now.yaml
-   ```
-
 3. **Approve.** Within five minutes the agent files one request per broken
    workload. In the Web UI, open Access Requests, read each reason, and
    approve it. Or from a terminal:
@@ -290,70 +369,6 @@ Keep three windows open:
 4. **Watch the fix land.** The next run switches to an approved request; the
    run after that makes the changes, checks the workloads, and returns to
    read-only. Your first terminal shows the new pods start and turn Ready.
-
-**Reset for the next demo.** Apply the scenarios again, all of them or one
-file, as often as you like. Because the Deployments use the `Recreate`
-strategy, the fixed pod is replaced rather than kept running beside the
-broken one:
-
-```bash
-kubectl apply -f demo/scenarios/
-```
-
-An approved request stays valid for the rest of its 30-minute window (see
-[Limits](#limits)), and the agent reuses it if the same workload breaks the
-same way again. To make the agent ask again, delete the old request first:
-
-```bash
-tsh request ls
-tctl requests rm <request ID>
-```
-
-### Run it fast (rehearsed, ~10 minutes)
-
-The walkthrough above waits on the agent's 5-minute schedule for each stage.
-For a timed demo slot, drive the same three required runs — file the
-request, switch to the approved one, apply the fix — back-to-back instead,
-using `agent/check-now.yaml` in place of the clock. Each `kubectl create`
-against it starts a fresh run at once (`generateName`, no conflict with
-earlier runs), and approving all six requests in one command instead of one
-at a time in the Web UI cuts out the rest of the dead air.
-
-1. **Break, and run now:**
-
-   ```bash
-   kubectl --context kind-kind apply -f demo/scenarios/
-   kubectl --context kind-kind create -f agent/check-now.yaml
-   kubectl --context kind-kind -n sre-agent get healthchecks -w
-   ```
-
-   Wait for the newest HealthCheck to show `Completed` before continuing.
-
-2. **Approve all six at once, then run now again:**
-
-   ```bash
-   tsh request ls --format=json | jq -r '.[] | select(.state=="PENDING") | .id' \
-     | xargs -I{} tsh request review --approve --reason="demo" {}
-   kubectl --context kind-kind create -f agent/check-now.yaml
-   kubectl --context kind-kind -n sre-agent get healthchecks -w
-   ```
-
-   Wait for `Completed` again — this run only switches to the approved
-   request, it doesn't apply the fix yet.
-
-3. **Run now a third time to apply the fixes:**
-
-   ```bash
-   kubectl --context kind-kind create -f agent/check-now.yaml
-   kubectl --context kind-kind get pods -A -l demo=workload -w
-   ```
-
-   Watch the pods turn healthy in the first terminal.
-
-Never fire `agent/check-now.yaml` again before the current HealthCheck shows
-`Completed`. Overlapping runs file duplicate requests for the same
-workloads, and Teleport denies the duplicates — harmless, but it adds noise
-and confusion mid-demo.
 
 ## Where to see what the agent did
 
