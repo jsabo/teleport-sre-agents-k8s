@@ -401,7 +401,19 @@ tctl investigate --user=bot-sre-agent-k8s --event-type=mcp.session.request \
 
 Its `Resource` column reads `UNKNOWN TARGET RESOURCE` for this event
 type — the tool name is still there, in `--format=json`'s
-`event_data.message.params.name`.
+`event_data.message.params.name`. To see just the writes, with the exact
+change each one made:
+
+```bash
+tctl investigate --user=bot-sre-agent-k8s --event-type=mcp.session.request \
+  --from=2h --limit=500 --format=json \
+  | jq -r '.data[] | select(.event_data.message.method=="tools/call") |
+      select(.event_data.message.params.name as $n |
+        ["resources_create_or_update","resources_scale","pods_delete"] | index($n)) |
+      "=== \(.event_data.time)  \(.event_data.message.params.name) ===\n\(.event_data.message.params.arguments.resource // .event_data.message.params.arguments)"'
+```
+
+`--limit` caps at 500 on this tenant; raise `--from` for fixes further back.
 
 ## Use your own cluster
 
