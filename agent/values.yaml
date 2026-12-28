@@ -101,9 +101,13 @@ additionalEnvVars:
   - {name: TELEPORT_HOME, value: /tmp/tsh}
   # Use the tsh in the image, not one matched to the cluster's version.
   - {name: TELEPORT_TOOLS_VERSION, value: "off"}
-  # Re-list each MCP server's tools every 30 seconds, so the write tools
+  # Re-list each MCP server's tools every 5 seconds, so the write tools
   # appear in the run after an approved request is used, and go away after.
-  - {name: TOOLSET_STATUS_REFRESH_INTERVAL_SECONDS, value: "30"}
+  - {name: TOOLSET_STATUS_REFRESH_INTERVAL_SECONDS, value: "5"}
+  # Without this, every refresh above logs "Error during periodic toolset
+  # status refresh": HolmesGPT's Robusta status sync requires a cluster name
+  # even though nothing here uses Robusta's reporting backend.
+  - {name: CLUSTER_NAME, value: "kind"}
   # HolmesGPT caps each shell command's memory; tsh needs more than the
   # default.
   - {name: TOOL_MEMORY_LIMIT_MB, value: "4096"}
