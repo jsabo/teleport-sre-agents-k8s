@@ -23,7 +23,7 @@ spec:
     matchLabels: {app: api}
   template:
     metadata:
-      labels: {app: api}
+      labels: {app: api, demo: workload}
     spec:
       containers:
         - name: api

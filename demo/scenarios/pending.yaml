@@ -13,7 +13,7 @@ spec:
     matchLabels: {app: reports}
   template:
     metadata:
-      labels: {app: reports}
+      labels: {app: reports, demo: workload}
     spec:
       containers:
         - name: reports

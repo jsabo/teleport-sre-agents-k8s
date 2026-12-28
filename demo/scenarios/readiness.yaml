@@ -14,7 +14,7 @@ spec:
     matchLabels: {app: frontend}
   template:
     metadata:
-      labels: {app: frontend}
+      labels: {app: frontend, demo: workload}
     spec:
       containers:
         - name: frontend

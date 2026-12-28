@@ -14,7 +14,7 @@ spec:
     matchLabels: {app: search}
   template:
     metadata:
-      labels: {app: search}
+      labels: {app: search, demo: workload}
     spec:
       containers:
         - name: search

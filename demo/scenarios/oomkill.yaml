@@ -13,7 +13,7 @@ spec:
     matchLabels: {app: checkout}
   template:
     metadata:
-      labels: {app: checkout}
+      labels: {app: checkout, demo: workload}
     spec:
       containers:
         - name: checkout
