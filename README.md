@@ -42,7 +42,7 @@ flowchart LR
   end
   holmes -- tsh mcp connect --> tp[Teleport<br/>allowed tools, requests, audit]
   holmes -- model API --> tp
-  tp -- tunnel opened from the cluster --> app
+  app -- tunnel opened from the cluster --> tp
   subgraph k8s [Kubernetes cluster]
     app[Teleport Application Service] --> mcp[kubernetes-mcp-server]
     mcp -- the caller's Teleport token --> api[Kubernetes API and RBAC]
