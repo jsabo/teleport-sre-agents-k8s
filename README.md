@@ -39,9 +39,10 @@ flowchart LR
   subgraph agentns [Kubernetes: namespace sre-agent]
     op[HolmesGPT operator<br/>every 5 minutes] --> holmes[HolmesGPT]
     tbot[tbot sidecar<br/>bot sre-agent-k8s] -. identity .-> holmes
+    holmes -- model API --> tbot
   end
   holmes -- tsh mcp connect --> tp[Teleport<br/>allowed tools, requests, audit]
-  holmes -- model API --> tp
+  tbot -- model API tunnel --> tp
   tp ~~~ app
   app -- tunnel opened from the cluster --> tp
   subgraph k8s [Kubernetes cluster]
